@@ -1,4 +1,4 @@
-name: SentinelLog smoke test
+name: SentinelLog WEF tests
 on:
   push:
     branches:
@@ -6,12 +6,11 @@ on:
 permissions:
   contents: read
 jobs:
-  smoke:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 6
     defaults:
       run:
-        shell: bash
         working-directory: 04-sentinel-home-monitor
     steps:
       - uses: actions/checkout@v4
@@ -19,68 +18,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - name: Exercise dashboard, router CSV and AdGuard query sync
-        run: |
-          python - <<'PY'
-          import io
-          import os
-          import tempfile
-          from pathlib import Path
-          from unittest.mock import Mock, patch
-
-          with tempfile.TemporaryDirectory() as directory:
-              os.environ["DATABASE_PATH"] = str(Path(directory) / "test.db")
-              from app import app, db
-
-              with app.app_context():
-                  try:
-                      app.config["TESTING"] = True
-                      client = app.test_client()
-                      for route in (
-                          "/", "/devices", "/dns", "/traffic", "/authentication",
-                          "/alerts", "/investigations", "/sources", "/network-map",
-                          "/reports", "/reports/devices.csv", "/reports/events.json",
-                          "/reports/alerts.csv", "/static/css/style.css",
-                      ):
-                          response = client.get(route)
-                          assert response.status_code == 200, (route, response.status_code)
-                      response = client.post(
-                          "/import/router",
-                          data={"file": (io.BytesIO(b"ip,name\n192.0.2.12,Sample device\n"), "router.csv")},
-                          follow_redirects=True,
-                      )
-                      assert b"Sample device" in response.data, response.data
-
-                      response = client.post("/dns/sync", follow_redirects=True)
-                      assert b"Set ADGUARD_URL" in response.data, response.data
-
-                      def query(timestamp, domain):
-                          return {"time": timestamp, "question": {"name": domain}, "client": "192.0.2.12"}
-
-                      def page(records, oldest=""):
-                          return Mock(status_code=200, json=Mock(return_value={"data": records, "oldest": oldest}))
-
-                      first_query = query("2026-01-01T00:00:00Z", "example.com")
-                      middle_query = query("2026-01-01T01:00:00Z", "example.net")
-                      last_query = query("2026-01-01T02:00:00Z", "example.org")
-                      with patch.dict(os.environ, {
-                          "ADGUARD_URL": "http://127.0.0.1:3000",
-                          "ADGUARD_USER": "test",
-                          "ADGUARD_PASSWORD": "test",
-                      }), patch("app.requests.get") as get:
-                          get.side_effect = [
-                              page([first_query]),
-                              page([last_query], last_query["time"]),
-                              page([middle_query, first_query]),
-                              page([last_query, middle_query, first_query]),
-                          ]
-                          for count in (1, 2, 0):
-                              response = client.post("/dns/sync", follow_redirects=True)
-                              assert f"{count} new DNS records imported".encode() in response.data, response.data
-                          assert get.call_args_list[2].kwargs["params"]["older_than"] == last_query["time"]
-                          events = client.get("/reports/events.json").get_json()
-                          assert len(events) == 3, events
-                  finally:
-                      db.session.remove()
-                      db.engine.dispose()
-          PY
+      - run: python -m unittest discover -s tests -v

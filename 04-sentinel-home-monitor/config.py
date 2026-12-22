@@ -13,6 +13,8 @@ DATABASE_PATH = BASE_DIR / Path(
     os.getenv("DATABASE_PATH") or "data/sentinellog.db"
 ).expanduser()
 
+WEF_ENABLED = os.getenv("WEF_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+
 
 def adguard_settings():
     return (
