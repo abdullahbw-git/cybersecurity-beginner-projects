@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Device History | SentinelLog{% endblock %}
+{% block breadcrumb %}Device History{% endblock %}
+{% block content %}
+<div class="page-header"><div><h1 class="page-title">{{ device.name }}</h1><p class="page-description">Observation history for {{ device.ip }}.</p></div><span class="badge badge-info">{{ device.status }}</span></div>
+<div class="card table-panel"><div class="panel-title">Device Observations</div><div class="table-wrapper" style="margin-top:16px;"><table><thead><tr><th>OBSERVED AT</th><th>IP ADDRESS</th><th>MAC ADDRESS</th><th>SOURCE</th><th>METHOD</th><th>RESPONDED</th></tr></thead><tbody>
+{% for item in observations %}<tr><td>{{ item.observed_at }}</td><td>{{ item.ip }}</td><td>{{ item.mac or 'Unavailable' }}</td><td>{{ item.source }}</td><td>{{ item.method }}</td><td>{{ 'Yes' if item.reachable else 'Not tested' }}</td></tr>{% else %}<tr><td colspan="6">No observation history is available.</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}

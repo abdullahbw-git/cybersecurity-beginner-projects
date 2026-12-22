@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Network Map | SentinelLog{% endblock %}
+{% block breadcrumb %}Network Map{% endblock %}
+{% block content %}
+<div class="page-header"><div><h1 class="page-title">Network Inventory Map</h1><p class="page-description">Recorded devices associated with your home network.</p></div></div>
+<div class="demo-banner">This is an inventory visualization, not a live packet-flow map. Only recorded devices are shown.</div>
+<div class="card panel" style="text-align:center;">
+  <div style="margin:15px auto 25px;max-width:250px;padding:22px;border:1px solid #C9D9EA;background:#EDF5FC;border-radius:12px;"><div style="font-size:30px;">📡</div><h3 style="margin-top:8px;">Home TP-Link Router</h3><p class="panel-subtitle">Network gateway</p></div>
+  <div style="height:30px;width:2px;background:#AABCD0;margin:auto;"></div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px;margin-top:8px;">
+  {% for device in devices %}<div style="background:#fff;border:1px solid #DCE4ED;border-radius:9px;padding:18px;"><div style="font-size:25px;">▣</div><h3 style="margin:9px 0;">{{ device.name }}</h3><p style="color:#617287;font-size:12px;">{{ device.ip }}</p><p style="color:#617287;font-size:11px;margin:6px 0;">{{ device.device_type or 'Unknown' }}</p><span class="badge badge-info">{{ device.status }}</span></div>{% else %}<p>No devices have been observed yet.</p>{% endfor %}
+  </div>
+</div>
+{% endblock %}

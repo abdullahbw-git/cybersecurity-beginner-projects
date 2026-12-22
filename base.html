@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}SentinelLog{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    {% block head %}{% endblock %}
+</head>
+<body>
+<div class="app-shell">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-icon">S</div>
+            <div class="brand-text">
+                <div class="brand-name">SENTINELLOG</div>
+                <div class="brand-subtitle">HOME SECURITY MONITOR</div>
+            </div>
+        </div>
+        <div class="nav-section">
+            <div class="nav-heading">OVERVIEW</div>
+            <a href="{{ url_for('dashboard') }}" class="nav-link"><span class="nav-icon">▦</span><span class="nav-label">Dashboard</span></a>
+        </div>
+        <div class="nav-section">
+            <div class="nav-heading">NETWORK</div>
+            <a href="{{ url_for('devices_page') }}" class="nav-link"><span class="nav-icon">▣</span><span class="nav-label">Devices</span></a>
+            <a href="{{ url_for('network_map') }}" class="nav-link"><span class="nav-icon">⌘</span><span class="nav-label">Network Map</span></a>
+            <a href="{{ url_for('traffic_page') }}" class="nav-link"><span class="nav-icon">↕</span><span class="nav-label">Traffic Analytics</span></a>
+        </div>
+        <div class="nav-section">
+            <div class="nav-heading">MONITORING</div>
+            <a href="{{ url_for('dns_page') }}" class="nav-link"><span class="nav-icon">◎</span><span class="nav-label">DNS Activity</span></a>
+            <a href="{{ url_for('authentication_page') }}" class="nav-link"><span class="nav-icon">◷</span><span class="nav-label">Authentication</span></a>
+            <a href="{{ url_for('alerts_page') }}" class="nav-link"><span class="nav-icon">⚑</span><span class="nav-label">Security Alerts</span></a>
+        </div>
+        <div class="nav-section">
+            <div class="nav-heading">INVESTIGATION</div>
+            <a href="{{ url_for('investigations_page') }}" class="nav-link"><span class="nav-icon">⌕</span><span class="nav-label">Investigations</span></a>
+            <a href="{{ url_for('reports_page') }}" class="nav-link"><span class="nav-icon">▤</span><span class="nav-label">Reports</span></a>
+        </div>
+        <div class="nav-section">
+            <div class="nav-heading">SYSTEM</div>
+            <a href="{{ url_for('sources_page') }}" class="nav-link"><span class="nav-icon">◈</span><span class="nav-label">Data Sources</span></a>
+        </div>
+    </aside>
+    <main class="main-content">
+        <header class="topbar">
+            <div class="breadcrumb">Home / <strong>{% block breadcrumb %}Dashboard{% endblock %}</strong></div>
+            <div class="topbar-right">
+                <div class="status-label"><span class="status-dot"></span> LOCAL APPLICATION</div>
+                <span style="color:#617287;font-weight:600;">SL</span>
+            </div>
+        </header>
+        <div class="page-container">
+            {% block content %}{% endblock %}
+        </div>
+    </main>
+</div>
+{% block scripts %}{% endblock %}
+</body>
+</html>

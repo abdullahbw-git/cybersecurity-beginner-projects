@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Overview | SentinelLog{% endblock %}
+{% block breadcrumb %}Overview{% endblock %}
+{% block content %}
+<div class="page-header">
+    <div><h1 class="page-title">Security Overview</h1><p class="page-description">A summary of records actually collected by SentinelLog.</p></div>
+    <a class="btn" href="{{ url_for('sources_page') }}">View Data Sources</a>
+</div>
+<div class="demo-banner"><strong>DATA NOTICE</strong> These figures come from the local SentinelLog database. Empty sources show zero; imported snapshots are not continuous live router feeds.</div>
+<div class="stats-grid">
+    <div class="card stat-card"><div class="stat-top"><span class="stat-label">RECORDED DEVICES</span><span class="stat-icon blue">▣</span></div><div class="stat-value">{{ stats.devices }}</div><div class="stat-footnote">Device inventory records</div></div>
+    <div class="card stat-card"><div class="stat-top"><span class="stat-label">DNS QUERIES</span><span class="stat-icon green">◎</span></div><div class="stat-value">{{ stats.dns }}</div><div class="stat-footnote">Recorded DNS lookups</div></div>
+    <div class="card stat-card"><div class="stat-top"><span class="stat-label">AUTH EVENTS</span><span class="stat-icon amber">◷</span></div><div class="stat-value">{{ stats.auth }}</div><div class="stat-footnote">Imported Windows events</div></div>
+    <div class="card stat-card"><div class="stat-top"><span class="stat-label">OPEN ALERTS</span><span class="stat-icon red">⚑</span></div><div class="stat-value">{{ stats.alerts }}</div><div class="stat-footnote">Not yet resolved</div></div>
+</div>
+<div class="charts-grid">
+    <div class="card panel"><div class="panel-header"><div><div class="panel-title">DNS Query History</div><div class="panel-subtitle">Recorded DNS queries by day (UTC)</div></div></div><div class="chart-container"><canvas id="dnsChart"></canvas></div></div>
+    <div class="card panel"><div class="panel-header"><div><div class="panel-title">Data Summary</div><div class="panel-subtitle">Current database record counts</div></div></div><div class="activity-list">
+        <div class="activity-item"><span class="activity-mark" style="background:#0876CB"></span><div><div class="activity-title">Devices</div><div class="activity-detail">{{ stats.devices }} recorded</div></div></div>
+        <div class="activity-item"><span class="activity-mark" style="background:#249C8A"></span><div><div class="activity-title">DNS queries</div><div class="activity-detail">{{ stats.dns }} recorded</div></div></div>
+        <div class="activity-item"><span class="activity-mark" style="background:#E5A000"></span><div><div class="activity-title">Authentication events</div><div class="activity-detail">{{ stats.auth }} recorded</div></div></div>
+        <div class="activity-item"><span class="activity-mark" style="background:#C83232"></span><div><div class="activity-title">Open alerts</div><div class="activity-detail">{{ stats.alerts }} unresolved</div></div></div>
+    </div></div>
+</div>
+<div class="card table-panel"><div class="panel-header"><div><div class="panel-title">Recently Observed Devices</div><div class="panel-subtitle">Latest inventory observations</div></div><a class="btn" href="{{ url_for('devices_page') }}">View Devices</a></div><div class="table-wrapper"><table><thead><tr><th>DEVICE</th><th>IP ADDRESS</th><th>MAC</th><th>SOURCE</th><th>LAST OBSERVED</th></tr></thead><tbody>
+{% for device in devices %}<tr><td>{{ device.name }}</td><td>{{ device.ip }}</td><td>{{ device.mac or 'Unavailable' }}</td><td>{{ device.source }}</td><td>{{ device.last_seen }}</td></tr>{% else %}<tr><td colspan="5" style="text-align:center;padding:25px;">No device observations yet. Open Devices and run discovery.</td></tr>{% endfor %}
+</tbody></table></div></div>
+<div class="card table-panel"><div class="panel-header"><div class="panel-title">Latest Security Events</div></div><div class="table-wrapper"><table><thead><tr><th>TIME</th><th>SOURCE</th><th>TYPE</th><th>CLIENT IP</th><th>DETAILS</th></tr></thead><tbody>
+{% for event in events %}<tr><td>{{ event.occurred_at }}</td><td>{{ event.source }}</td><td>{{ event.event_type }}</td><td>{{ event.client_ip or 'Not supplied' }}</td><td>{{ event.message or '' }}</td></tr>{% else %}<tr><td colspan="5" style="text-align:center;padding:25px;">No security events have been imported.</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}
+{% block scripts %}
+<script id="dnsData" type="application/json">{{ chart_data | tojson }}</script>
+<script>
+const dnsData = JSON.parse(document.getElementById('dnsData').textContent);
+const canvas = document.getElementById('dnsChart');
+if (canvas && typeof Chart !== 'undefined') {
+  new Chart(canvas, {type:'line',data:{labels:dnsData.labels,datasets:[{label:'DNS queries',data:dnsData.dns,borderColor:'#0876CB',backgroundColor:'rgba(8,118,203,0.10)',fill:true,tension:0.3}]},options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true,ticks:{precision:0}}}}});
+}
+</script>
+{% endblock %}
