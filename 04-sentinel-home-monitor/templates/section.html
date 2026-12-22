@@ -25,6 +25,14 @@
 {% elif kind == 'dns' %}
 <div class="card panel" style="margin-bottom:18px;"><div class="panel-title">AdGuard Home</div><p class="panel-subtitle">Synchronize DNS query records from your configured local resolver. A DNS lookup is not proof that a page was opened.</p><form method="POST" action="{{ url_for('dns_sync') }}" style="margin-top:14px;"><button class="btn" type="submit">Synchronize DNS Records</button></form></div>
 {% elif kind == 'authentication' %}
+<div class="card panel" style="margin-bottom:18px;">
+  <div class="panel-title">Windows Event Forwarding</div>
+  {% if wef_enabled %}
+  <p class="panel-subtitle">Automatic collection is enabled. Check <a href="{{ url_for('sources_page') }}">Data Sources</a> for the last sync result.</p>
+  {% else %}
+  <p class="panel-subtitle">Automatic collection is off. Configure the Windows Event Collector and set <code>WEF_ENABLED=true</code> in <code>.env</code> to enable it.</p>
+  {% endif %}
+</div>
 <div class="card panel" style="margin-bottom:18px;"><div class="panel-title">Import Authorized Windows Security Log</div><p class="panel-subtitle">Upload an EVTX export from your own computer or another computer whose owner has agreed to participate.</p><form method="POST" action="{{ url_for('authentication_import') }}" enctype="multipart/form-data" style="margin-top:14px;"><input type="file" name="file" accept=".evtx" required><button class="btn" type="submit">Import EVTX</button></form></div>
 {% elif kind == 'traffic' %}
 <div class="card panel" style="margin-bottom:18px;"><div class="panel-title">Import Directional Traffic Snapshots</div><p class="panel-subtitle">This existing model requires received_bytes and sent_bytes. Only use a source that truly provides both fields. Do not map the TP-Link total-byte counter into these fields.</p><form method="POST" action="{{ url_for('traffic_import') }}" enctype="multipart/form-data" style="margin-top:14px;"><input type="file" name="file" accept=".csv" required><button class="btn" type="submit">Import Traffic CSV</button></form></div>

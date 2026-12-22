@@ -154,3 +154,8 @@ class DeviceObservation(db.Model):
         db.Boolean,
         default=True
     )
+
+
+class ForwardedEventCheckpoint(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    bookmark = db.Column(db.LargeBinary, nullable=False)

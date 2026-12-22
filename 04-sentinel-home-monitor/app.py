@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import requests
 from sqlalchemy import URL
 
-from config import DATABASE_PATH, adguard_settings
+from config import DATABASE_PATH, WEF_ENABLED, adguard_settings
 from flask import (
     Flask,
     Response,
@@ -42,9 +42,11 @@ from database import (
     Investigation,
     SourceStatus,
     DeviceObservation,
+    ForwardedEventCheckpoint,
     utc_now,
 )
 from collectors.network_discovery import discover_local_devices
+from collectors.windows_events import WEF_BATCH_SIZE, read_forwarded_events
 
 
 # ---------------------------------------------------------------------
@@ -67,6 +69,9 @@ logging.basicConfig(level=logging.INFO)
 DISCOVERY_INTERVAL_SECONDS = 300
 DNS_INTERVAL_SECONDS = 60
 DETECTION_INTERVAL_SECONDS = 60
+WEF_INTERVAL_SECONDS = 30
+WEF_SOURCE = "Windows Event Forwarding"
+EVTX_SOURCE = "Windows Security Logs"
 
 _worker_stop = threading.Event()
 _workers_started = False
@@ -85,7 +90,8 @@ with app.app_context():
         "TP-Link Router",
         "TP-Link Traffic Statistics",
         "AdGuard Home",
-        "Windows Security Logs",
+        EVTX_SOURCE,
+        WEF_SOURCE,
     ):
         source = SourceStatus.query.filter_by(name=source_name).first()
         if source is None:
@@ -155,6 +161,8 @@ def save_event(
     severity="INFO",
     message="",
     details=None,
+    *,
+    identity_fields=(),
 ):
     occurred_at = occurred_at or utc_now()
     identity = "|".join(
@@ -166,6 +174,7 @@ def save_event(
             domain or "",
             account or "",
             message or "",
+            *identity_fields,
         ]
     )
     fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
@@ -658,78 +667,97 @@ def dns_sync():
 # Windows EVTX authentication import
 # ---------------------------------------------------------------------
 
+def save_windows_security_event(root, source):
+    namespace = "{*}"
+    system = root.find(f"{namespace}System")
+    if system is None:
+        return False
+    event_id = system.findtext(f"{namespace}EventID")
+    if event_id not in {"4624", "4625"}:
+        return False
+
+    computer = system.findtext(f"{namespace}Computer") or "Unknown"
+    time_node = system.find(f"{namespace}TimeCreated")
+    timestamp = time_node.get("SystemTime") if time_node is not None else None
+    values = {
+        element.get("Name"): element.text
+        for element in root.findall(f"{namespace}EventData/{namespace}Data")
+    }
+    ip = values.get("IpAddress")
+    if not ip or ip in ("-", "::1", "127.0.0.1") or not valid_ip(ip):
+        ip = None
+
+    identity_fields = ()
+    if source == WEF_SOURCE:
+        provider = system.find(f"{namespace}Provider")
+        if provider is None or provider.get("Name") != "Microsoft-Windows-Security-Auditing":
+            return False
+        record_id = system.findtext(f"{namespace}EventRecordID") or ""
+        identity_fields = (computer, record_id, timestamp or "")
+
+    return save_event(
+        source=source,
+        event_type="auth_success" if event_id == "4624" else "auth_failure",
+        occurred_at=parse_time(timestamp, strict=source == WEF_SOURCE),
+        client_ip=ip,
+        device_name=computer,
+        account=values.get("TargetUserName") or "Unknown",
+        severity="INFO" if event_id == "4624" else "WARNING",
+        message=f"Windows Security Event {event_id}",
+        details={
+            "event_id": int(event_id),
+            "logon_type": values.get("LogonType"),
+            "workstation": values.get("WorkstationName"),
+            "target_domain": values.get("TargetDomainName"),
+        },
+        identity_fields=identity_fields,
+    )
+
+
 def import_evtx(file_path):
     try:
         from Evtx import Evtx
     except ImportError as exc:
         raise ValueError("python-evtx is not installed in this environment.") from exc
 
-    namespace = "{*}"
     imported = 0
     with Evtx.Evtx(str(file_path)) as log:
         for record in log.records():
             try:
-                root = ET.fromstring(record.xml())
-                event_id_node = root.find(
-                    f"./{namespace}System/{namespace}EventID"
-                )
-                time_node = root.find(
-                    f"./{namespace}System/{namespace}TimeCreated"
-                )
-                computer_node = root.find(
-                    f"./{namespace}System/{namespace}Computer"
-                )
-                if event_id_node is None or not event_id_node.text:
-                    continue
-                event_id = int(event_id_node.text)
-                if event_id not in (4624, 4625):
-                    continue
-
-                values = {}
-                for element in root.findall(
-                    f".//{namespace}EventData/{namespace}Data"
-                ):
-                    key = element.attrib.get("Name")
-                    if key:
-                        values[key] = element.text
-
-                account = values.get("TargetUserName") or "Unknown"
-                ip = values.get("IpAddress")
-                if not ip or ip in ("-", "::1", "127.0.0.1") or not valid_ip(ip):
-                    ip = None
-                computer = computer_node.text if computer_node is not None else "Unknown"
-                timestamp = (
-                    time_node.attrib.get("SystemTime")
-                    if time_node is not None else None
-                )
-                event_type = "auth_success" if event_id == 4624 else "auth_failure"
-                changed = save_event(
-                    source="Windows Security Logs",
-                    event_type=event_type,
-                    occurred_at=parse_time(timestamp),
-                    client_ip=ip,
-                    device_name=computer,
-                    account=account,
-                    severity="INFO" if event_id == 4624 else "WARNING",
-                    message=f"Windows Security Event {event_id}",
-                    details={
-                        "event_id": event_id,
-                        "logon_type": values.get("LogonType"),
-                        "workstation": values.get("WorkstationName"),
-                        "target_domain": values.get("TargetDomainName"),
-                    },
-                )
-                if changed:
+                if save_windows_security_event(ET.fromstring(record.xml()), EVTX_SOURCE):
                     imported += 1
             except (ET.ParseError, ValueError, TypeError):
                 continue
 
-    db.session.commit()
     record_source(
-        "Windows Security Logs", "Imported",
+        EVTX_SOURCE, "Imported",
         f"{imported} new authentication events imported from an EVTX file."
     )
     return imported
+
+
+def sync_forwarded_events():
+    checkpoint = db.session.get(ForwardedEventCheckpoint, 1)
+    records, bookmark = read_forwarded_events(checkpoint.bookmark if checkpoint else None)
+    imported = skipped = 0
+    for record in records:
+        try:
+            imported += int(save_windows_security_event(record, WEF_SOURCE))
+        except (ValueError, TypeError):
+            skipped += 1
+
+    if bookmark is not None:
+        if checkpoint is None:
+            checkpoint = ForwardedEventCheckpoint(id=1)
+            db.session.add(checkpoint)
+        checkpoint.bookmark = bookmark
+
+    details = f"Read {len(records)} forwarded events. Imported {imported} new authentication events."
+    if skipped:
+        details += f" Skipped {skipped} records with invalid timestamps."
+    # record_source commits the events and the bookmark together.
+    record_source(WEF_SOURCE, "Running", details)
+    return len(records)
 
 
 @app.route("/authentication")
@@ -745,18 +773,20 @@ def authentication_page():
             "account": e.account or "Unknown",
             "client_ip": e.client_ip or "Not supplied",
             "message": e.message,
+            "source": e.source,
         }
         for e in records
     ]
     return render_template(
         "section.html",
         page_title="Authentication Monitor",
-        page_description="Authorized Windows authentication event imports.",
+        page_description="Windows sign-in events from forwarding and EVTX imports.",
         kind="authentication",
+        wef_enabled=WEF_ENABLED,
         columns=[
             ("occurred_at", "TIME"), ("event_type", "EVENT"),
             ("device_name", "COMPUTER"), ("account", "ACCOUNT"),
-            ("client_ip", "SOURCE IP"), ("message", "DETAILS"),
+            ("client_ip", "SOURCE IP"), ("source", "COLLECTION"), ("message", "DETAILS"),
         ],
         rows=rows,
         message=request.args.get("message"),
@@ -885,16 +915,17 @@ def run_detections():
 
     grouped = {}
     for event in failures:
-        grouped.setdefault((event.client_ip, event.account), []).append(event)
+        grouped.setdefault((event.client_ip, event.account, event.device_name), []).append(event)
 
-    for (ip, account), events in grouped.items():
+    for (ip, account, computer), events in grouped.items():
         if len(events) >= 5:
             create_alert(
                 rule="REPEATED_LOGIN_FAILURES",
                 title="Repeated authentication failures",
                 description=(
                     f"{len(events)} failed logon records for account "
-                    f"{account} from {ip} within ten minutes. Review the source records."
+                    f"{account} on {computer or 'an unknown computer'} from {ip} within ten minutes. "
+                    "Review the source records."
                 ),
                 severity="HIGH",
                 source_ip=ip,
@@ -913,6 +944,7 @@ def run_detections():
             Event.event_type == "auth_failure",
             Event.client_ip == success.client_ip,
             Event.account == success.account,
+            Event.device_name == success.device_name,
             Event.occurred_at >= success.occurred_at - timedelta(minutes=15),
             Event.occurred_at < success.occurred_at,
         ).all()
@@ -1250,6 +1282,24 @@ def dns_sync_worker():
             break
 
 
+def forwarded_events_worker():
+    while not _worker_stop.is_set():
+        delay = WEF_INTERVAL_SECONDS
+        with app.app_context():
+            try:
+                if sync_forwarded_events() == WEF_BATCH_SIZE:
+                    delay = 1
+            except Exception as exc:
+                db.session.rollback()
+                app.logger.exception("Windows Event Forwarding collection failed")
+                try:
+                    record_source(WEF_SOURCE, "Error", str(exc))
+                except Exception:
+                    db.session.rollback()
+        if _worker_stop.wait(delay):
+            break
+
+
 def detection_worker():
     while not _worker_stop.wait(DETECTION_INTERVAL_SECONDS):
         with app.app_context():
@@ -1267,11 +1317,15 @@ def start_background_workers():
             return
         _workers_started = True
 
-    for target, name in (
+    workers = [
         (discovery_worker, "SentinelLog-Discovery"),
         (dns_sync_worker, "SentinelLog-DNS"),
         (detection_worker, "SentinelLog-Detection"),
-    ):
+    ]
+    if WEF_ENABLED:
+        workers.append((forwarded_events_worker, "SentinelLog-WindowsEvents"))
+
+    for target, name in workers:
         thread = threading.Thread(target=target, name=name, daemon=True)
         thread.start()
 
