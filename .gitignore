@@ -1,10 +1,6 @@
 __pycache__/
 *.pyc
-.env
-venv/
 .venv/
-data/*.db
-!data/.gitkeep
-.pytest_cache/
-.vscode/
-.idea/
+venv/
+.env
+SS

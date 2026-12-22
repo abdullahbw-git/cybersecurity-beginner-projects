@@ -16,10 +16,12 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
-from dotenv import load_dotenv
+from sqlalchemy import URL
+
+from config import DATABASE_PATH, adguard_settings
 from flask import (
     Flask,
     Response,
@@ -49,18 +51,12 @@ from collectors.network_discovery import discover_local_devices
 # Paths and Flask configuration
 # ---------------------------------------------------------------------
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-IMPORT_DIR = DATA_DIR / "imports"
-DATA_DIR.mkdir(exist_ok=True)
-IMPORT_DIR.mkdir(exist_ok=True)
-
-load_dotenv(BASE_DIR / ".env")
+DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload limit
-app.config["SQLALCHEMY_DATABASE_URI"] = (
-    "sqlite:///" + (DATA_DIR / "sentinellog.db").as_posix()
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["SQLALCHEMY_DATABASE_URI"] = URL.create(
+    "sqlite", database=str(DATABASE_PATH)
 )
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
@@ -75,6 +71,7 @@ DETECTION_INTERVAL_SECONDS = 60
 _worker_stop = threading.Event()
 _workers_started = False
 _workers_lock = threading.Lock()
+_dns_lock = threading.Lock()
 
 
 # ---------------------------------------------------------------------
@@ -106,16 +103,16 @@ with app.app_context():
 # Common helpers
 # ---------------------------------------------------------------------
 
-def parse_time(value):
+def parse_time(value, *, strict=False):
     """Parse an ISO timestamp; store timestamps as naive UTC in SQLite."""
-    if not value:
-        return utc_now()
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         if parsed.tzinfo is not None:
             parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
         return parsed
     except (TypeError, ValueError):
+        if strict:
+            raise
         return utc_now()
 
 
@@ -498,56 +495,113 @@ def import_router():
 # DNS / AdGuard Home integration
 # ---------------------------------------------------------------------
 
+class AdGuardNotConfigured(ValueError):
+    """Raised when the DNS collector has no complete configuration."""
+
+
 def sync_adguard():
-    base_url = os.getenv("ADGUARD_URL", "").rstrip("/")
-    username = os.getenv("ADGUARD_USER", "")
-    password = os.getenv("ADGUARD_PASSWORD", "")
+    base_url, username, password = adguard_settings()
     if not (base_url and username and password):
-        raise ValueError("AdGuard Home is not configured in .env.")
-
-    response = requests.get(
-        base_url + "/control/querylog",
-        params={"limit": 500},
-        auth=(username, password),
-        timeout=15,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    records = payload.get("data", [])
-    imported = 0
-
-    for item in records:
-        question = item.get("question") or {}
-        domain = question.get("name") or question.get("host")
-        client = item.get("client")
-        if isinstance(client, dict):
-            client = client.get("ip") or client.get("name")
-        client_ip = str(client) if client else None
-        if client_ip and not valid_ip(client_ip):
-            client_ip = None
-        if not domain:
-            continue
-        domain = str(domain).lower().rstrip(".")[:255]
-        matched = Device.query.filter_by(ip=client_ip).first() if client_ip else None
-        changed = save_event(
-            source="AdGuard Home",
-            event_type="dns_query",
-            occurred_at=parse_time(item.get("time")),
-            client_ip=client_ip,
-            device_name=matched.name if matched else None,
-            domain=domain,
-            severity="INFO",
-            message="DNS query observed; this does not prove a website was opened.",
-            details=item,
+        raise AdGuardNotConfigured(
+            "Set ADGUARD_URL, ADGUARD_USER and ADGUARD_PASSWORD in .env, then restart SentinelLog."
         )
-        if changed:
-            imported += 1
 
-    db.session.commit()
-    record_source(
-        "AdGuard Home", "Connected",
-        f"{imported} new DNS query records imported from the latest query-log page."
-    )
+    address = urlsplit(base_url)
+    if (address.scheme not in ("http", "https") or not address.hostname
+            or address.username is not None or address.query or address.fragment):
+        raise ValueError("ADGUARD_URL must be the AdGuard Home web interface address.")
+
+    # Manual and timed imports share this lock so both cannot insert the same page.
+    with _dns_lock:
+        try:
+            return import_adguard_log(base_url, (username, password))
+        except Exception:
+            db.session.rollback()
+            raise
+
+
+def import_adguard_log(base_url, auth):
+    latest = Event.query.filter_by(source="AdGuard Home", event_type="dns_query").order_by(
+        Event.occurred_at.desc()
+    ).first()
+    cutoff = latest.occurred_at if latest else None
+    imported = 0
+    cursor = None
+    pages = 0
+    page_limit = 20
+
+    for _ in range(page_limit):
+        params = {"limit": 500}
+        if cursor:
+            params["older_than"] = cursor
+
+        response = requests.get(
+            base_url + "/control/querylog",
+            params=params,
+            auth=auth,
+            timeout=(5, 10),
+            allow_redirects=False,
+        )
+        if response.status_code in (401, 403):
+            raise ValueError("AdGuard Home rejected the credentials in .env.")
+        if response.status_code != 200:
+            raise ValueError(
+                f"The AdGuard Home query log returned HTTP {response.status_code}. "
+                "Check the configured web interface address."
+            )
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("AdGuard Home returned an unexpected query log format.")
+
+        pages += 1
+        reached_cutoff = False
+        for item in payload["data"]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                occurred_at = parse_time(item.get("time"), strict=True)
+            except (TypeError, ValueError):
+                continue
+            if cutoff and occurred_at < cutoff:
+                reached_cutoff = True
+                continue
+
+            question = item.get("question")
+            if not isinstance(question, dict):
+                continue
+            domain = question.get("name") or question.get("host")
+            if not isinstance(domain, str):
+                continue
+            domain = domain.strip().lower().rstrip(".")[:255]
+            if not domain:
+                continue
+            client = item.get("client")
+            if isinstance(client, dict):
+                client = client.get("ip")
+            client_ip = client.strip() if isinstance(client, str) and valid_ip(client) else None
+            matched = Device.query.filter_by(ip=client_ip).first() if client_ip else None
+            changed = save_event(
+                source="AdGuard Home",
+                event_type="dns_query",
+                occurred_at=occurred_at,
+                client_ip=client_ip,
+                device_name=matched.name if matched else None,
+                domain=domain,
+                severity="INFO",
+                message="DNS query observed; this does not prove a website was opened.",
+                details=item,
+            )
+            if changed:
+                imported += 1
+
+        oldest = payload.get("oldest")
+        if not cutoff or reached_cutoff or not payload["data"] or not oldest or oldest == cursor:
+            break
+        cursor = oldest
+    details = f"{imported} new DNS queries imported across {pages} query-log page(s)."
+    if pages == page_limit and cutoff and not reached_cutoff and oldest:
+        details += " The catch-up limit was reached. Older queries may have been skipped."
+    record_source("AdGuard Home", "Connected", details)
     return imported
 
 
@@ -586,6 +640,9 @@ def dns_sync():
     try:
         count = sync_adguard()
         message = f"{count} new DNS records imported."
+    except AdGuardNotConfigured as exc:
+        record_source("AdGuard Home", "Not configured", str(exc))
+        message = str(exc)
     except Exception as exc:
         db.session.rollback()
         app.logger.exception("AdGuard synchronization failed")
@@ -1176,14 +1233,12 @@ def discovery_worker():
 
 
 def dns_sync_worker():
-    while not _worker_stop.wait(DNS_INTERVAL_SECONDS):
+    while not _worker_stop.is_set():
         with app.app_context():
             try:
-                if not all(os.getenv(key) for key in (
-                    "ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD"
-                )):
-                    continue
                 sync_adguard()
+            except AdGuardNotConfigured:
+                pass
             except Exception as exc:
                 db.session.rollback()
                 app.logger.exception("Automatic AdGuard synchronization failed")
@@ -1191,6 +1246,8 @@ def dns_sync_worker():
                     record_source("AdGuard Home", "Error", str(exc))
                 except Exception:
                     db.session.rollback()
+        if _worker_stop.wait(DNS_INTERVAL_SECONDS):
+            break
 
 
 def detection_worker():
